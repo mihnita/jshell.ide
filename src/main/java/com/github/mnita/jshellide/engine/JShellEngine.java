@@ -142,21 +142,171 @@ public class JShellEngine implements AutoCloseable {
         }
     }
 
+    /** Classification of a problem reported during evaluation. */
+    public enum ProblemKind {
+        ERROR("ERROR"),
+        WARNING("WARNING"),
+        EXCEPTION("EXCEPTION");
+
+        private final String label;
+
+        ProblemKind(String label) {
+            this.label = label;
+        }
+
+        public String getLabel() {
+            return label;
+        }
+    }
+
+    /** Represents a single structured problem (compiler error, dependency error, exception, etc.). */
+    public static final class ProblemItem {
+        private final ProblemKind kind;
+        private final String message;
+
+        public ProblemItem(ProblemKind kind, String message) {
+            this.kind = kind != null ? kind : ProblemKind.ERROR;
+            this.message = message != null ? message : "";
+        }
+
+        public ProblemKind getKind() {
+            return kind;
+        }
+
+        public String getMessage() {
+            return message;
+        }
+    }
+
+    /** Structured evaluation output record for one directive or snippet. */
+    public static final class OutputEntry {
+        private final String sourceLabel;
+        private final String sourceSummary;
+        private final String stdout;
+        private final String stderr;
+        private final String value;
+        private final List<ProblemItem> problems;
+
+        public OutputEntry(
+                String sourceLabel,
+                String sourceSummary,
+                String stdout,
+                String stderr,
+                String value,
+                List<ProblemItem> problems) {
+            this.sourceLabel = sourceLabel != null ? sourceLabel : "";
+            this.sourceSummary = sourceSummary != null ? sourceSummary : "";
+            this.stdout = stdout != null ? stdout : "";
+            this.stderr = stderr != null ? stderr : "";
+            this.value = value;
+            this.problems = problems != null
+                    ? Collections.unmodifiableList(new ArrayList<>(problems))
+                    : Collections.emptyList();
+        }
+
+        public String getSourceLabel() {
+            return sourceLabel;
+        }
+
+        public String getSourceSummary() {
+            return sourceSummary;
+        }
+
+        public String getHeaderText() {
+            return "[" + sourceLabel + "] " + sourceSummary;
+        }
+
+        public String getStdout() {
+            return stdout;
+        }
+
+        public String getStderr() {
+            return stderr;
+        }
+
+        public String getValue() {
+            return value;
+        }
+
+        public List<ProblemItem> getProblems() {
+            return problems;
+        }
+
+        public boolean hasProblems() {
+            return !problems.isEmpty();
+        }
+    }
+
+    /** Visual category for a character span in rendered evaluation output. */
+    public enum OutputStyleKind {
+        HEADER,
+        STDOUT,
+        STDERR,
+        VALUE,
+        PROBLEM
+    }
+
+    /** Styled character range within {@link RenderedOutput}. */
+    public static final class OutputSpan {
+        private final int start;
+        private final int length;
+        private final OutputStyleKind kind;
+
+        public OutputSpan(int start, int length, OutputStyleKind kind) {
+            this.start = start;
+            this.length = length;
+            this.kind = kind;
+        }
+
+        public int getStart() {
+            return start;
+        }
+
+        public int getLength() {
+            return length;
+        }
+
+        public OutputStyleKind getKind() {
+            return kind;
+        }
+    }
+
+    /** Rendered output text paired with structured style spans. */
+    public static final class RenderedOutput {
+        private final String text;
+        private final List<OutputSpan> spans;
+
+        public RenderedOutput(String text, List<OutputSpan> spans) {
+            this.text = text != null ? text : "";
+            this.spans = spans != null
+                    ? Collections.unmodifiableList(new ArrayList<>(spans))
+                    : Collections.emptyList();
+        }
+
+        public String getText() {
+            return text;
+        }
+
+        public List<OutputSpan> getSpans() {
+            return spans;
+        }
+    }
+
     /** Aggregate result of evaluating the entire editor content. */
     public static final class EvaluationResult {
         private final List<SnippetResult> snippetResults;
         private final List<DiagnosticItem> diagnostics;
-        private final String formattedOutput;
+        private final List<OutputEntry> outputEntries;
         private final long durationMillis;
 
         public EvaluationResult(
                 List<SnippetResult> snippetResults,
                 List<DiagnosticItem> diagnostics,
-                String formattedOutput,
+                List<OutputEntry> outputEntries,
                 long durationMillis) {
             this.snippetResults = Collections.unmodifiableList(new ArrayList<>(snippetResults));
             this.diagnostics = Collections.unmodifiableList(new ArrayList<>(diagnostics));
-            this.formattedOutput = formattedOutput;
+            this.outputEntries = Collections.unmodifiableList(new ArrayList<>(outputEntries));
             this.durationMillis = durationMillis;
         }
 
@@ -168,8 +318,20 @@ public class JShellEngine implements AutoCloseable {
             return diagnostics;
         }
 
+        public List<OutputEntry> getOutputEntries() {
+            return outputEntries;
+        }
+
+        public RenderedOutput renderOutput(boolean showDiag) {
+            return renderOutputEntries(outputEntries, showDiag);
+        }
+
+        public String getFormattedOutput(boolean showDiag) {
+            return renderOutput(showDiag).getText();
+        }
+
         public String getFormattedOutput() {
-            return formattedOutput;
+            return renderOutput(true).getText();
         }
 
         public long getDurationMillis() {
@@ -449,7 +611,7 @@ public class JShellEngine implements AutoCloseable {
 
         List<SnippetResult> snippetResults = new ArrayList<>();
         List<DiagnosticItem> allDiagnostics = new ArrayList<>();
-        StringBuilder report = new StringBuilder();
+        List<OutputEntry> outputEntries = new ArrayList<>();
 
         if (!cachedDepsErrors.isEmpty()) {
             List<DepsDirective> depsDirectives =
@@ -464,8 +626,13 @@ public class JShellEngine implements AutoCloseable {
                             directive.getStartOffset(),
                             errMsg,
                             true));
-                    report.append("[//DEPS] ").append(coord).append("\n");
-                    report.append("  [ERROR] ").append(errMsg).append("\n\n");
+                    outputEntries.add(new OutputEntry(
+                            "//DEPS",
+                            coord,
+                            "",
+                            "",
+                            null,
+                            List.of(new ProblemItem(ProblemKind.ERROR, errMsg))));
                 }
             }
         }
@@ -559,8 +726,7 @@ public class JShellEngine implements AutoCloseable {
                         exceptionText,
                         sliceDiags);
                 snippetResults.add(snippetResult);
-
-                appendSnippetReport(report, snippetIndex, snippetResult);
+                outputEntries.add(buildSnippetOutputEntry(snippetIndex, snippetResult));
             }
         } finally {
             System.setOut(originalOut);
@@ -580,7 +746,7 @@ public class JShellEngine implements AutoCloseable {
         this.completionShell = shell;
 
         long elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
-        return new EvaluationResult(snippetResults, allDiagnostics, report.toString(), elapsedMillis);
+        return new EvaluationResult(snippetResults, allDiagnostics, outputEntries, elapsedMillis);
     }
 
     /**
@@ -755,8 +921,7 @@ public class JShellEngine implements AutoCloseable {
         return ex.getClass().getSimpleName() + ": " + ex.getMessage();
     }
 
-    private static void appendSnippetReport(
-            StringBuilder report, int index, SnippetResult result) {
+    private static OutputEntry buildSnippetOutputEntry(int index, SnippetResult result) {
         String compactSource = result.getSource().strip();
         List<String> nonCommentLines = compactSource.lines()
                 .map(String::strip)
@@ -768,24 +933,111 @@ public class JShellEngine implements AutoCloseable {
         if (nonCommentLines.size() > 1) {
             firstLine += " ...";
         }
-        report.append("[").append(index).append("] ").append(firstLine).append("\n");
 
-        if (result.getStdout() != null && !result.getStdout().isEmpty()) {
-            report.append( indentLines("  out: ", result.getStdout()) );
-        }
-        if (result.getStderr() != null && !result.getStderr().isEmpty()) {
-            report.append( indentLines("  err: ", result.getStderr()) );
-        }
-        if (result.getValue() != null) {
-            report.append("  ==> ").append(result.getValue()).append("\n");
-        }
+        List<ProblemItem> problems = new ArrayList<>();
         for (DiagnosticItem diag : result.getDiagnostics()) {
-            report.append("  [ERROR] ").append(diag.getMessage()).append("\n");
+            problems.add(new ProblemItem(ProblemKind.ERROR, diag.getMessage()));
         }
         if (result.getExceptionMessage() != null) {
-            report.append("  [EXCEPTION] ").append(result.getExceptionMessage()).append("\n");
+            problems.add(new ProblemItem(ProblemKind.EXCEPTION, result.getExceptionMessage()));
         }
-        report.append("\n");
+
+        return new OutputEntry(
+                Integer.toString(index),
+                firstLine,
+                result.getStdout(),
+                result.getStderr(),
+                result.getValue(),
+                problems);
+    }
+
+    private static RenderedOutput renderOutputEntries(
+            List<OutputEntry> entries, boolean showDiag) {
+        StringBuilder sb = new StringBuilder();
+        List<OutputSpan> spans = new ArrayList<>();
+
+        for (OutputEntry entry : entries) {
+            if (showDiag) {
+                appendSpan(sb, spans, entry.getHeaderText(), OutputStyleKind.HEADER);
+                sb.append('\n');
+
+                if (!entry.getStdout().isEmpty()) {
+                    appendSpan(
+                            sb,
+                            spans,
+                            indentLines("  out: ", entry.getStdout()),
+                            OutputStyleKind.STDOUT);
+                }
+                if (!entry.getStderr().isEmpty()) {
+                    appendSpan(
+                            sb,
+                            spans,
+                            indentLines("  err: ", entry.getStderr()),
+                            OutputStyleKind.STDERR);
+                }
+                if (entry.getValue() != null) {
+                    appendSpan(sb, spans, "  ==> " + entry.getValue(), OutputStyleKind.VALUE);
+                    sb.append('\n');
+                }
+                for (ProblemItem problem : entry.getProblems()) {
+                    appendSpan(
+                            sb,
+                            spans,
+                            "  [" + problem.getKind().getLabel() + "] " + problem.getMessage(),
+                            OutputStyleKind.PROBLEM);
+                    sb.append('\n');
+                }
+                sb.append('\n');
+            } else {
+                if (!entry.getStdout().isEmpty()) {
+                    appendSpan(
+                            sb,
+                            spans,
+                            entry.getStdout().replace("\r\n", "\n"),
+                            OutputStyleKind.STDOUT);
+                }
+                if (!entry.getStderr().isEmpty()) {
+                    appendSpan(
+                            sb,
+                            spans,
+                            entry.getStderr().replace("\r\n", "\n"),
+                            OutputStyleKind.STDERR);
+                }
+                if (entry.hasProblems()) {
+                    if (sb.length() > 0) {
+                        if (sb.charAt(sb.length() - 1) != '\n') {
+                            sb.append('\n');
+                        }
+                        if (sb.length() < 2 || sb.charAt(sb.length() - 2) != '\n') {
+                            sb.append('\n');
+                        }
+                    }
+                    appendSpan(sb, spans, entry.getHeaderText(), OutputStyleKind.HEADER);
+                    sb.append('\n');
+                    for (ProblemItem problem : entry.getProblems()) {
+                        appendSpan(
+                                sb,
+                                spans,
+                                "  [" + problem.getKind().getLabel() + "] " + problem.getMessage(),
+                                OutputStyleKind.PROBLEM);
+                        sb.append('\n');
+                    }
+                    sb.append('\n');
+                }
+            }
+        }
+
+        return new RenderedOutput(sb.toString(), spans);
+    }
+
+    private static void appendSpan(
+            StringBuilder sb, List<OutputSpan> spans, String text, OutputStyleKind kind) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        int start = sb.length();
+        sb.append(text);
+        spans.add(new OutputSpan(start, text.length(), kind));
     }
 
     private static String indentLines(String prefix, String text) {

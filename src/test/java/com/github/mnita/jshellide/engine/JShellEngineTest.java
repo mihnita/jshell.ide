@@ -8,6 +8,11 @@ import static org.junit.Assert.assertTrue;
 import com.github.mnita.jshellide.engine.JShellEngine.CompletionResult;
 import com.github.mnita.jshellide.engine.JShellEngine.DiagnosticItem;
 import com.github.mnita.jshellide.engine.JShellEngine.EvaluationResult;
+import com.github.mnita.jshellide.engine.JShellEngine.OutputEntry;
+import com.github.mnita.jshellide.engine.JShellEngine.OutputSpan;
+import com.github.mnita.jshellide.engine.JShellEngine.OutputStyleKind;
+import com.github.mnita.jshellide.engine.JShellEngine.ProblemKind;
+import com.github.mnita.jshellide.engine.JShellEngine.RenderedOutput;
 import com.github.mnita.jshellide.engine.JShellEngine.SnippetResult;
 import com.github.mnita.jshellide.engine.JShellEngine.SnippetSlice;
 import java.util.List;
@@ -221,5 +226,129 @@ public class JShellEngineTest {
                 "not-a-valid-coord",
                 code.substring(diag.getStartOffset(), diag.getEndOffset()));
         assertTrue(diag.getMessage().contains("not-a-valid-coord"));
+    }
+
+    @Test
+    public void testStructuredOutputEntriesAndShowDiagCheckedVsUnchecked() {
+        String code = """
+                int a = 20;
+                System.out.print("Hello ");
+                System.out.println("world!");
+                System.err.println("something on stderr");
+                a * 2
+                """;
+        EvaluationResult result = engine.evaluateScratchpad(code);
+        List<OutputEntry> entries = result.getOutputEntries();
+        assertEquals(5, entries.size());
+
+        assertEquals("[1] int a = 20;", entries.get(0).getHeaderText());
+        assertEquals("20", entries.get(0).getValue());
+        assertFalse(entries.get(0).hasProblems());
+
+        assertEquals("Hello ", entries.get(1).getStdout());
+        assertEquals("world!\n", entries.get(2).getStdout().replace("\r\n", "\n"));
+        assertEquals(
+                "something on stderr\n",
+                entries.get(3).getStderr().replace("\r\n", "\n"));
+        assertEquals("40", entries.get(4).getValue());
+
+        // Checked ("Show diag" = true): full diagnostic output
+        RenderedOutput diagOut = result.renderOutput(true);
+        assertEquals(result.getFormattedOutput(), diagOut.getText());
+        String expectedDiagText =
+                "[1] int a = 20;\n"
+                        + "  ==> 20\n\n"
+                        + "[2] System.out.print(\"Hello \");\n"
+                        + "  out: Hello \n"
+                        + "  ==> \n\n"
+                        + "[3] System.out.println(\"world!\");\n"
+                        + "  out: world!\n"
+                        + "  ==> \n\n"
+                        + "[4] System.err.println(\"something on stderr\");\n"
+                        + "  err: something on stderr\n"
+                        + "  ==> \n\n"
+                        + "[5] a * 2\n"
+                        + "  ==> 40\n\n";
+        assertEquals(expectedDiagText, diagOut.getText());
+        assertSpansValid(diagOut);
+
+        // Unchecked ("Show diag" = false): clean console output without prefixes, headers, values, or blank lines
+        RenderedOutput cleanOut = result.renderOutput(false);
+        String expectedCleanText = "Hello world!\nsomething on stderr\n";
+        assertEquals(expectedCleanText, cleanOut.getText());
+        assertSpansValid(cleanOut);
+
+        List<OutputSpan> stderrSpans = cleanOut.getSpans().stream()
+                .filter(s -> s.getKind() == OutputStyleKind.STDERR)
+                .toList();
+        assertEquals(1, stderrSpans.size());
+        OutputSpan errSpan = stderrSpans.get(0);
+        assertEquals(
+                "something on stderr\n",
+                cleanOut.getText().substring(errSpan.getStart(), errSpan.getStart() + errSpan.getLength()));
+    }
+
+    @Test
+    public void testShowDiagUncheckedIncludesSourceHeaderForErrorsExceptionsAndDepsProblems() {
+        String code = """
+                //DEPS bad-coord
+                System.out.println("Before problem");
+                int broken = "notAnInt";
+                int boom = 1 / 0;
+                """;
+        EvaluationResult result = engine.evaluateScratchpad(code);
+        List<OutputEntry> entries = result.getOutputEntries();
+        assertEquals(4, entries.size());
+
+        // [//DEPS] problem
+        assertEquals("[//DEPS] bad-coord", entries.get(0).getHeaderText());
+        assertTrue(entries.get(0).hasProblems());
+        assertEquals(ProblemKind.ERROR, entries.get(0).getProblems().get(0).getKind());
+
+        // [2] compiler error
+        assertEquals("[2] int broken = \"notAnInt\";", entries.get(2).getHeaderText());
+        assertTrue(entries.get(2).hasProblems());
+        assertEquals(ProblemKind.ERROR, entries.get(2).getProblems().get(0).getKind());
+
+        // [3] runtime exception
+        assertEquals("[3] int boom = 1 / 0;", entries.get(3).getHeaderText());
+        assertTrue(entries.get(3).hasProblems());
+        assertEquals(ProblemKind.EXCEPTION, entries.get(3).getProblems().get(0).getKind());
+
+        RenderedOutput cleanOut = result.renderOutput(false);
+        String text = cleanOut.getText();
+        assertSpansValid(cleanOut);
+
+        // Stdout has no source header and no "out:" prefix
+        assertFalse(text.contains("[1] System.out.println"));
+        assertFalse(text.contains("out:"));
+        assertTrue(text.contains("Before problem\n"));
+
+        // Problems DO include source headers and [ERROR] / [EXCEPTION] markers
+        assertTrue(text.contains("[//DEPS] bad-coord\n  [ERROR] "));
+        assertTrue(text.contains("[2] int broken = \"notAnInt\";\n  [ERROR] "));
+        assertTrue(text.contains("[3] int boom = 1 / 0;\n  [EXCEPTION] java.lang.ArithmeticException"));
+
+        assertTrue(cleanOut.getSpans().stream().anyMatch(s -> s.getKind() == OutputStyleKind.HEADER));
+        assertTrue(cleanOut.getSpans().stream().anyMatch(s -> s.getKind() == OutputStyleKind.PROBLEM));
+    }
+
+    @Test
+    public void testShowDiagUncheckedReturnsEmptyWhenOnlyValuesProduced() {
+        EvaluationResult result = engine.evaluateScratchpad("int x = 10;\nx + 5\n");
+        assertFalse(result.getFormattedOutput(true).isEmpty());
+        assertEquals("", result.getFormattedOutput(false));
+        assertTrue(result.renderOutput(false).getSpans().isEmpty());
+    }
+
+    private static void assertSpansValid(RenderedOutput output) {
+        int prevEnd = 0;
+        int len = output.getText().length();
+        for (OutputSpan span : output.getSpans()) {
+            assertTrue("Span start must be >= prevEnd", span.getStart() >= prevEnd);
+            assertTrue("Span length must be > 0", span.getLength() > 0);
+            prevEnd = span.getStart() + span.getLength();
+            assertTrue("Span end must be <= text length", prevEnd <= len);
+        }
     }
 }

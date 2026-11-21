@@ -28,6 +28,7 @@ public class KeyBindingManager {
         AUTO_COMPLETE("Trigger Auto-Complete", "Ctrl+Space"),
         RUN_EVALUATE("Evaluate Scratchpad Now", "Ctrl+Enter"),
         TOGGLE_LIVE_EVAL("Toggle Live Evaluation", "Ctrl+Shift+L"),
+        TOGGLE_SHOW_DIAG("Show diag", "Ctrl+Shift+G"),
         CLEAR_OUTPUT("Clear Output Panel", "Ctrl+L"),
         CONFIGURE_CLASSPATH("Classpath & Maven Dependencies...", "Ctrl+Shift+D"),
         CONFIGURE_FONT("Configure Editor Font...", "Ctrl+Shift+F"),

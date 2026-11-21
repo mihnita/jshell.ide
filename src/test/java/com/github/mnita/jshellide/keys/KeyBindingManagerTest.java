@@ -36,6 +36,11 @@ public class KeyBindingManagerTest {
         mgr.setShortcut(ActionId.RUN_EVALUATE, "F5");
         assertEquals("F5", mgr.getShortcutText(ActionId.RUN_EVALUATE));
         assertEquals(ActionId.RUN_EVALUATE, mgr.findMatchingAction(0, SWT.F5));
+
+        assertEquals("Ctrl+Shift+G", mgr.getShortcutText(ActionId.TOGGLE_SHOW_DIAG));
+        assertEquals(
+                ActionId.TOGGLE_SHOW_DIAG,
+                mgr.findMatchingAction(SWT.CTRL | SWT.SHIFT, 'G'));
     }
 
     @Test

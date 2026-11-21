@@ -145,6 +145,41 @@ public class EditorSettingsTest {
         }
     }
 
+    @Test
+    public void testSaveAndLoadLiveEvaluationAndShowDiagSettings() throws Exception {
+        Path tempDir = Files.createTempDirectory("jshell-ide-toggles-test");
+        try {
+            EditorSettings defaults = new EditorSettings(tempDir);
+            assertTrue(defaults.isLiveEvaluationEnabled());
+            assertTrue(defaults.isShowDiag());
+
+            // Missing keys in properties should preserve current/default values
+            defaults.fromProperties(new java.util.Properties());
+            assertTrue(defaults.isLiveEvaluationEnabled());
+            assertTrue(defaults.isShowDiag());
+
+            defaults.setLiveEvaluationEnabled(false);
+            defaults.setShowDiag(false);
+            defaults.saveToFile(defaults.getSettingsFile());
+
+            EditorSettings restored = new EditorSettings(tempDir);
+            restored.loadFromFile(restored.getSettingsFile());
+            assertFalse(restored.isLiveEvaluationEnabled());
+            assertFalse(restored.isShowDiag());
+
+            restored.setLiveEvaluationEnabled(true);
+            restored.setShowDiag(true);
+            restored.saveToFile(restored.getSettingsFile());
+
+            EditorSettings restoredTrue = new EditorSettings(tempDir);
+            restoredTrue.loadFromFile(restoredTrue.getSettingsFile());
+            assertTrue(restoredTrue.isLiveEvaluationEnabled());
+            assertTrue(restoredTrue.isShowDiag());
+        } finally {
+            deleteRecursively(tempDir);
+        }
+    }
+
     private static void deleteRecursively(Path root) throws Exception {
         if (root != null && Files.exists(root)) {
             try (var stream = Files.walk(root)) {

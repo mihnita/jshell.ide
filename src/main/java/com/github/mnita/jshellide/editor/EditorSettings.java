@@ -31,12 +31,16 @@ public class EditorSettings {
     private static final String KEY_MAVEN_DEPENDENCIES = "maven.dependencies";
     private static final String KEY_CLASSPATH_ENTRIES = "classpath.entries";
     private static final String KEY_CLASSPATH_ACTIVE = "classpath.active";
+    private static final String KEY_LIVE_EVALUATION = "editor.liveEvaluation";
+    private static final String KEY_SHOW_DIAG = "editor.showDiag";
 
     private final Path configDir;
     private String fontName;
     private int fontSize;
     private int fontStyle;
     private String themeName;
+    private boolean liveEvaluationEnabled = true;
+    private boolean showDiag = true;
     private final List<String> mavenCoordinates = new ArrayList<>();
     private final List<String> classpathEntries = new ArrayList<>();
     private final List<String> activeClasspathEntries = new ArrayList<>();
@@ -262,12 +266,30 @@ public class EditorSettings {
         copyUniqueNonBlank(activeEntries, this.activeClasspathEntries);
     }
 
+    public boolean isLiveEvaluationEnabled() {
+        return liveEvaluationEnabled;
+    }
+
+    public void setLiveEvaluationEnabled(boolean liveEvaluationEnabled) {
+        this.liveEvaluationEnabled = liveEvaluationEnabled;
+    }
+
+    public boolean isShowDiag() {
+        return showDiag;
+    }
+
+    public void setShowDiag(boolean showDiag) {
+        this.showDiag = showDiag;
+    }
+
     public Properties toProperties() {
         Properties props = new Properties();
         props.setProperty(KEY_FONT_NAME, fontName);
         props.setProperty(KEY_FONT_SIZE, Integer.toString(fontSize));
         props.setProperty(KEY_FONT_STYLE, Integer.toString(fontStyle));
         props.setProperty(KEY_THEME_NAME, themeName);
+        props.setProperty(KEY_LIVE_EVALUATION, Boolean.toString(liveEvaluationEnabled));
+        props.setProperty(KEY_SHOW_DIAG, Boolean.toString(showDiag));
         props.setProperty(KEY_MAVEN_DEPENDENCIES, String.join("\n", mavenCoordinates));
         props.setProperty(KEY_CLASSPATH_ENTRIES, String.join("\n", classpathEntries));
         props.setProperty(KEY_CLASSPATH_ACTIVE, String.join("\n", activeClasspathEntries));
@@ -301,6 +323,20 @@ public class EditorSettings {
         String theme = props.getProperty(KEY_THEME_NAME);
         if (theme != null) {
             setThemeName(theme);
+        }
+        String liveEvalStr = props.getProperty(KEY_LIVE_EVALUATION);
+        if (liveEvalStr != null) {
+            String trimmed = liveEvalStr.trim();
+            if ("true".equalsIgnoreCase(trimmed) || "false".equalsIgnoreCase(trimmed)) {
+                setLiveEvaluationEnabled(Boolean.parseBoolean(trimmed));
+            }
+        }
+        String showDiagStr = props.getProperty(KEY_SHOW_DIAG);
+        if (showDiagStr != null) {
+            String trimmed = showDiagStr.trim();
+            if ("true".equalsIgnoreCase(trimmed) || "false".equalsIgnoreCase(trimmed)) {
+                setShowDiag(Boolean.parseBoolean(trimmed));
+            }
         }
         String mavenStr = props.getProperty(KEY_MAVEN_DEPENDENCIES);
         if (mavenStr != null) {

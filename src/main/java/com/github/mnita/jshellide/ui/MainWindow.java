@@ -10,6 +10,8 @@ import com.github.mnita.jshellide.engine.JShellEngine;
 import com.github.mnita.jshellide.engine.JShellEngine.CompletionResult;
 import com.github.mnita.jshellide.engine.JShellEngine.DiagnosticItem;
 import com.github.mnita.jshellide.engine.JShellEngine.EvaluationResult;
+import com.github.mnita.jshellide.engine.JShellEngine.OutputSpan;
+import com.github.mnita.jshellide.engine.JShellEngine.RenderedOutput;
 import com.github.mnita.jshellide.keys.KeyBindingManager;
 import com.github.mnita.jshellide.keys.KeyBindingManager.ActionId;
 import com.github.mnita.jshellide.maven.MavenDependencyResolver;
@@ -74,6 +76,8 @@ public class MainWindow {
     private Label statusLabel;
     private Button liveEvalCheckBtn;
     private MenuItem liveEvalMenuItem;
+    private Button showDiagCheckBtn;
+    private MenuItem showDiagMenuItem;
     private Shell completionPopup;
     private org.eclipse.swt.widgets.List completionList;
     private int currentCompletionAnchor = 0;
@@ -94,6 +98,7 @@ public class MainWindow {
     private Color colorOutputHeader;
 
     private boolean liveEvaluationEnabled = true;
+    private boolean showDiag = true;
     private Path currentFilePath = null;
     private List<DiagnosticItem> currentDiagnostics = Collections.emptyList();
     private EvaluationResult lastEvaluationResult = null;
@@ -136,6 +141,9 @@ public class MainWindow {
         } catch (IOException ignored) {
             // Use defaults if file cannot be read
         }
+
+        this.liveEvaluationEnabled = this.editorSettings.isLiveEvaluationEnabled();
+        this.showDiag = this.editorSettings.isShowDiag();
 
         // Restore previously active classpath entries into JShell on startup
         this.engine.setClasspathEntries(this.editorSettings.getActiveClasspathEntries());
@@ -195,7 +203,7 @@ public class MainWindow {
 
     private void buildUi() {
         shell.setText("JShell IDE");
-        shell.setSize(1150, 740);
+        shell.setSize(1250, 740);
         GridLayout rootLayout = new GridLayout(1, false);
         rootLayout.marginWidth = 6;
         rootLayout.marginHeight = 6;
@@ -316,6 +324,13 @@ public class MainWindow {
             setLiveEvaluationEnabled(liveEvalMenuItem.getSelection());
         });
 
+        showDiagMenuItem = new MenuItem(runMenu, SWT.CHECK);
+        showDiagMenuItem.setSelection(showDiag);
+        actionMenuItems.put(ActionId.TOGGLE_SHOW_DIAG, showDiagMenuItem);
+        showDiagMenuItem.addListener(SWT.Selection, e -> {
+            setShowDiag(showDiagMenuItem.getSelection());
+        });
+
         new MenuItem(runMenu, SWT.SEPARATOR);
         addBoundMenuItem(runMenu, ActionId.CONFIGURE_CLASSPATH, this::openClasspathDialog);
 
@@ -357,7 +372,7 @@ public class MainWindow {
 
     private void buildToolbar() {
         Composite bar = new Composite(shell, SWT.NONE);
-        GridLayout layout = new GridLayout(11, false);
+        GridLayout layout = new GridLayout(12, false);
         layout.marginWidth = 0;
         layout.marginHeight = 2;
         bar.setLayout(layout);
@@ -380,14 +395,21 @@ public class MainWindow {
         saveAsBtn.addListener(SWT.Selection, e -> doFileSaveAs());
 
         Button runBtn = new Button(bar, SWT.PUSH);
-        runBtn.setText("Evaluate Now");
+        runBtn.setText("Eval Now");
         runBtn.addListener(SWT.Selection, e -> scheduleEvaluation(0));
 
         liveEvalCheckBtn = new Button(bar, SWT.CHECK);
-        liveEvalCheckBtn.setText("Live Evaluation (on type)");
+        liveEvalCheckBtn.setText("Live Eval");
         liveEvalCheckBtn.setSelection(liveEvaluationEnabled);
         liveEvalCheckBtn.addListener(SWT.Selection, e -> {
             setLiveEvaluationEnabled(liveEvalCheckBtn.getSelection());
+        });
+
+        showDiagCheckBtn = new Button(bar, SWT.CHECK);
+        showDiagCheckBtn.setText("Show diag");
+        showDiagCheckBtn.setSelection(showDiag);
+        showDiagCheckBtn.addListener(SWT.Selection, e -> {
+            setShowDiag(showDiagCheckBtn.getSelection());
         });
 
         Button cpBtn = new Button(bar, SWT.PUSH);
@@ -399,11 +421,11 @@ public class MainWindow {
         fontBtn.addListener(SWT.Selection, e -> openFontDialog());
 
         Button themeBtn = new Button(bar, SWT.PUSH);
-        themeBtn.setText("Theme (.tmTheme)...");
+        themeBtn.setText("Theme...");
         themeBtn.addListener(SWT.Selection, e -> openThemeDialog());
 
         Button keysBtn = new Button(bar, SWT.PUSH);
-        keysBtn.setText("Key Bindings...");
+        keysBtn.setText("Keys...");
         keysBtn.addListener(SWT.Selection, e -> openKeyBindingsDialog());
 
         Button clearBtn = new Button(bar, SWT.PUSH);
@@ -564,6 +586,7 @@ public class MainWindow {
             case AUTO_COMPLETE -> showAutoCompletePopup();
             case RUN_EVALUATE -> scheduleEvaluation(0);
             case TOGGLE_LIVE_EVAL -> setLiveEvaluationEnabled(!liveEvaluationEnabled);
+            case TOGGLE_SHOW_DIAG -> setShowDiag(!showDiag);
             case CLEAR_OUTPUT -> outputText.setText("");
             case CONFIGURE_CLASSPATH -> openClasspathDialog();
             case CONFIGURE_FONT -> openFontDialog();
@@ -600,6 +623,8 @@ public class MainWindow {
 
     private void setLiveEvaluationEnabled(boolean enabled) {
         this.liveEvaluationEnabled = enabled;
+        this.editorSettings.setLiveEvaluationEnabled(enabled);
+        saveEditorSettingsQuietly();
         if (liveEvalCheckBtn != null && !liveEvalCheckBtn.isDisposed()) {
             liveEvalCheckBtn.setSelection(enabled);
         }
@@ -609,6 +634,30 @@ public class MainWindow {
         statusLabel.setText("Live Evaluation: " + (enabled ? "ON" : "OFF"));
         if (enabled) {
             scheduleEvaluation(0);
+        }
+    }
+
+    private void setShowDiag(boolean enabled) {
+        this.showDiag = enabled;
+        this.editorSettings.setShowDiag(enabled);
+        saveEditorSettingsQuietly();
+        if (showDiagCheckBtn != null && !showDiagCheckBtn.isDisposed()) {
+            showDiagCheckBtn.setSelection(enabled);
+        }
+        if (showDiagMenuItem != null && !showDiagMenuItem.isDisposed()) {
+            showDiagMenuItem.setSelection(enabled);
+        }
+        if (lastEvaluationResult != null) {
+            renderEvaluationOutput(lastEvaluationResult);
+        }
+        statusLabel.setText("Show diag: " + (enabled ? "ON" : "OFF"));
+    }
+
+    private void saveEditorSettingsQuietly() {
+        try {
+            editorSettings.saveToFile(settingsFile);
+        } catch (IOException ignored) {
+            // Non-fatal if saving fails
         }
     }
 
@@ -712,37 +761,48 @@ public class MainWindow {
         if (outputText == null || outputText.isDisposed() || result == null) {
             return;
         }
-        String text = result.getFormattedOutput();
-        if (text.isBlank()) {
+        RenderedOutput rendered = result.renderOutput(showDiag);
+        String text = rendered.getText();
+        boolean placeholder = false;
+        if (showDiag && text.isBlank()) {
             text = "(No snippets to evaluate)";
+            placeholder = true;
         }
         outputText.setText(text);
 
-        int headerFontStyle = activeTheme.getOutputHeaderStyle().getFontStyle();
-        int valueFontStyle = activeTheme.getOutputValueStyle().getFontStyle();
-
-        // Apply line-based color styling to output
         List<StyleRange> ranges = new ArrayList<>();
-        int offset = 0;
-        for (String line : text.split("\n", -1)) {
-            int len = line.length();
-            if (len > 0) {
-                if (line.startsWith("[")) {
-                    StyleRange sr = new StyleRange(
-                            offset, len, colorOutputHeader, null, headerFontStyle);
-                    ranges.add(sr);
-                } else if (line.startsWith("  ==>")) {
-                    StyleRange sr = new StyleRange(
-                            offset, len, colorOutputValue, null, valueFontStyle);
-                    ranges.add(sr);
-                } else if (line.startsWith("  [ERROR]")
-                        || line.startsWith("  [EXCEPTION]")
-                        || line.startsWith("  err:")) {
-                    StyleRange sr = new StyleRange(offset, len, colorError, null, SWT.NORMAL);
-                    ranges.add(sr);
+        if (!placeholder) {
+            int headerFontStyle = activeTheme.getOutputHeaderStyle().getFontStyle();
+            int valueFontStyle = activeTheme.getOutputValueStyle().getFontStyle();
+
+            for (OutputSpan span : rendered.getSpans()) {
+                if (span.getLength() <= 0) {
+                    continue;
+                }
+                switch (span.getKind()) {
+                    case HEADER -> ranges.add(new StyleRange(
+                            span.getStart(),
+                            span.getLength(),
+                            colorOutputHeader,
+                            null,
+                            headerFontStyle));
+                    case VALUE -> ranges.add(new StyleRange(
+                            span.getStart(),
+                            span.getLength(),
+                            colorOutputValue,
+                            null,
+                            valueFontStyle));
+                    case STDERR, PROBLEM -> ranges.add(new StyleRange(
+                            span.getStart(),
+                            span.getLength(),
+                            colorError,
+                            null,
+                            SWT.NORMAL));
+                    case STDOUT -> {
+                        // Uses default outputText foreground color
+                    }
                 }
             }
-            offset += len + 1;
         }
         outputText.setStyleRanges(ranges.toArray(new StyleRange[0]));
 
