@@ -348,6 +348,26 @@ public class ClasspathDialog {
                     "Removed " + indices.length + " entry/entries from active classpath ([ ]).");
         });
 
+        // Double-click on a classpath entry toggles its "in classpath" status
+        cpList.addListener(SWT.DefaultSelection, e -> {
+            int idx = cpList.getSelectionIndex();
+            if (idx < 0 || idx >= classpathEntries.size()) {
+                return;
+            }
+            String path = classpathEntries.get(idx);
+            boolean nowActive = !activeClasspathSet.contains(path);
+            if (nowActive) {
+                activeClasspathSet.add(path);
+            } else {
+                activeClasspathSet.remove(path);
+            }
+            cpList.setItem(idx, formatListItem(nowActive, path));
+            cpList.setSelection(idx);
+            statusLabel.setText(nowActive
+                    ? "Added to active classpath ([✓]): " + path
+                    : "Removed from active classpath ([ ]): " + path);
+        });
+
         okBtn.addListener(SWT.Selection, e -> {
             confirmed = true;
             dialog.close();
