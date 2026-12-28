@@ -9,8 +9,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import org.eclipse.swt.SWT;
@@ -31,6 +33,7 @@ public class EditorSettings {
     private static final String KEY_MAVEN_DEPENDENCIES = "maven.dependencies";
     private static final String KEY_CLASSPATH_ENTRIES = "classpath.entries";
     private static final String KEY_CLASSPATH_ACTIVE = "classpath.active";
+    private static final String KEY_MAVEN_RESOLVED_JARS = "maven.resolvedJars";
     private static final String KEY_LIVE_EVALUATION = "editor.liveEvaluation";
     private static final String KEY_SHOW_DIAG = "editor.showDiag";
 
@@ -44,6 +47,8 @@ public class EditorSettings {
     private final List<String> mavenCoordinates = new ArrayList<>();
     private final List<String> classpathEntries = new ArrayList<>();
     private final List<String> activeClasspathEntries = new ArrayList<>();
+    /** The JARs each Maven coordinate resolved to on its last download. */
+    private final Map<String, List<String>> mavenResolvedJars = new LinkedHashMap<>();
 
     public EditorSettings() {
         this(defaultConfigDir());
@@ -266,6 +271,28 @@ public class EditorSettings {
         copyUniqueNonBlank(activeEntries, this.activeClasspathEntries);
     }
 
+    /** Returns the JARs each Maven coordinate resolved to on its last download. */
+    public Map<String, List<String>> getMavenResolvedJars() {
+        Map<String, List<String>> copy = new LinkedHashMap<>();
+        mavenResolvedJars.forEach((coord, jars) -> copy.put(coord, List.copyOf(jars)));
+        return Collections.unmodifiableMap(copy);
+    }
+
+    public void setMavenResolvedJars(Map<String, List<String>> resolvedJars) {
+        mavenResolvedJars.clear();
+        if (resolvedJars == null) {
+            return;
+        }
+        resolvedJars.forEach((coord, jars) -> {
+            if (coord == null || coord.isBlank() || jars == null) {
+                return;
+            }
+            List<String> unique = new ArrayList<>();
+            copyUniqueNonBlank(jars, unique);
+            mavenResolvedJars.put(coord.trim(), unique);
+        });
+    }
+
     public boolean isLiveEvaluationEnabled() {
         return liveEvaluationEnabled;
     }
@@ -293,6 +320,15 @@ public class EditorSettings {
         props.setProperty(KEY_MAVEN_DEPENDENCIES, String.join("\n", mavenCoordinates));
         props.setProperty(KEY_CLASSPATH_ENTRIES, String.join("\n", classpathEntries));
         props.setProperty(KEY_CLASSPATH_ACTIVE, String.join("\n", activeClasspathEntries));
+        // One line per coordinate: the coordinate followed by its JARs, tab separated
+        List<String> resolvedLines = new ArrayList<>();
+        mavenResolvedJars.forEach((coord, jars) -> {
+            List<String> fields = new ArrayList<>();
+            fields.add(coord);
+            fields.addAll(jars);
+            resolvedLines.add(String.join("\t", fields));
+        });
+        props.setProperty(KEY_MAVEN_RESOLVED_JARS, String.join("\n", resolvedLines));
         return props;
     }
 
@@ -349,6 +385,19 @@ public class EditorSettings {
         String cpActiveStr = props.getProperty(KEY_CLASSPATH_ACTIVE);
         if (cpActiveStr != null) {
             setActiveClasspathEntries(parseLinesList(cpActiveStr));
+        }
+        String resolvedJarsStr = props.getProperty(KEY_MAVEN_RESOLVED_JARS);
+        if (resolvedJarsStr != null) {
+            Map<String, List<String>> resolved = new LinkedHashMap<>();
+            for (String line : parseLinesList(resolvedJarsStr)) {
+                String[] fields = line.split("\t");
+                List<String> jars = new ArrayList<>();
+                for (int i = 1; i < fields.length; i++) {
+                    jars.add(fields[i].trim());
+                }
+                resolved.put(fields[0].trim(), jars);
+            }
+            setMavenResolvedJars(resolved);
         }
     }
 

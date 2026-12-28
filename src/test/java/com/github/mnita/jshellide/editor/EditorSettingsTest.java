@@ -122,6 +122,8 @@ public class EditorSettingsTest {
             s1.setMavenCoordinates(List.of("junit:junit:4.13.2", "com.google.code.gson:gson:2.11.0"));
             s1.setClasspathEntries(List.of("/tmp/a.jar", "/tmp/b.jar", "/tmp/classes"));
             s1.setActiveClasspathEntries(List.of("/tmp/a.jar", "/tmp/classes"));
+            s1.setMavenResolvedJars(java.util.Map.of(
+                    "org.slf4j:slf4j-api:[1.7,2)", List.of("C:\\m2\\slf4j-api-1.7.36.jar")));
             s1.saveToFile(s1.getSettingsFile());
 
             EditorSettings s2 = new EditorSettings(tempDir);
@@ -135,6 +137,9 @@ public class EditorSettingsTest {
             assertEquals(
                     List.of("/tmp/a.jar", "/tmp/classes"),
                     s2.getActiveClasspathEntries());
+            assertEquals(
+                    java.util.Map.of("org.slf4j:slf4j-api:[1.7,2)", List.of("C:\\m2\\slf4j-api-1.7.36.jar")),
+                    s2.getMavenResolvedJars());
 
             assertEquals("[✓] /tmp/a.jar", ClasspathDialog.formatListItem(true, "/tmp/a.jar"));
             assertEquals("[ ] /tmp/b.jar", ClasspathDialog.formatListItem(false, "/tmp/b.jar"));

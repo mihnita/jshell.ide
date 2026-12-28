@@ -11,9 +11,10 @@
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <!-- Because of SWT -->
         <maven.compiler.release>17</maven.compiler.release>
 
-        <!-- Dependencies versions -->
+        <!-- Dependencies versions - START -->
         <swt.version>3.128.0</swt.version>
         <maven-resolver.version>1.9.22</maven-resolver.version>
         <maven-resolver-provider.version>3.9.9</maven-resolver-provider.version>
@@ -21,7 +22,7 @@
         <junit.version>4.13.2</junit.version>
         <!-- Dependencies versions - END -->
 
-        <!-- Plugin versions -->
+        <!-- Plugin versions - START -->
         <maven-compiler-plugin.version>3.13.0</maven-compiler-plugin.version>
         <maven-surefire-plugin.version>3.5.2</maven-surefire-plugin.version>
         <maven-shade-plugin.version>3.6.2</maven-shade-plugin.version>

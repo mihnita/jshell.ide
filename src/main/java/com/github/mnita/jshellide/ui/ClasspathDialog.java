@@ -1,9 +1,13 @@
 package com.github.mnita.jshellide.ui;
 
 import com.github.mnita.jshellide.maven.MavenDependencyResolver;
+import com.github.mnita.jshellide.maven.MavenDependencyResolver.Resolution;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.layout.GridData;
@@ -34,6 +38,8 @@ public class ClasspathDialog {
     private final List<String> mavenCoordinates;
     private final List<String> classpathEntries;
     private final Set<String> activeClasspathSet;
+    /** The JARs each Maven coordinate resolved to on its last download. */
+    private final Map<String, List<String>> resolvedJarsByCoord;
     private boolean confirmed = false;
 
     public ClasspathDialog(
@@ -41,7 +47,8 @@ public class ClasspathDialog {
             MavenDependencyResolver mavenResolver,
             List<String> currentMavenCoords,
             List<String> currentClasspathEntries,
-            List<String> currentActiveClasspath) {
+            List<String> currentActiveClasspath,
+            Map<String, List<String>> currentResolvedJars) {
         this.parent = parent;
         this.mavenResolver = mavenResolver;
         this.mavenCoordinates = new ArrayList<>(
@@ -50,6 +57,8 @@ public class ClasspathDialog {
                 currentClasspathEntries != null ? new LinkedHashSet<>(currentClasspathEntries) : List.of());
         this.activeClasspathSet = new LinkedHashSet<>(
                 currentActiveClasspath != null ? currentActiveClasspath : List.of());
+        this.resolvedJarsByCoord = new LinkedHashMap<>(
+                currentResolvedJars != null ? currentResolvedJars : Map.of());
         // Ensure any active entry is also present in classpathEntries
         for (String active : this.activeClasspathSet) {
             if (!this.classpathEntries.contains(active)) {
@@ -75,6 +84,81 @@ public class ClasspathDialog {
             return formattedItem.substring(MARKER_INACTIVE.length());
         }
         return formattedItem;
+    }
+
+    /**
+     * Formats a Maven list entry. Dynamic versions (ranges, {@code LATEST}, {@code RELEASE})
+     * also show the version they resolve to, when known.
+     */
+    private String formatMavenItem(String coord) {
+        boolean downloaded = mavenResolver.isCoordinateDownloaded(coord);
+        String text = coord;
+        if (MavenDependencyResolver.isDynamicCoordinate(coord)) {
+            String version = mavenResolver.resolveVersionOffline(coord);
+            if (version != null) {
+                text += "  \u2192 " + version;
+            }
+        }
+        return formatListItem(downloaded, text);
+    }
+
+    /** What {@link #mergeResolvedJars} changed. */
+    public record MergeResult(int added, int replaced) {
+    }
+
+    /**
+     * Updates the classpath entries with the JARs a Maven coordinate just resolved to.
+     *
+     * <p>JARs from the previous resolution of the same coordinate that are no longer part of it
+     * (for example the old version, after {@code LATEST} moved to a new one) are removed,
+     * unless another coordinate also resolved to them.
+     * If the coordinate's previous JARs were in the classpath, the newly added JARs are too.
+     *
+     * @param classpathEntries all classpath entries, updated in place
+     * @param activeEntries the entries currently in the classpath, updated in place
+     * @param resolvedJarsByCoord the JARs each coordinate resolved to, updated in place
+     * @param coordinate the coordinate that was resolved
+     * @param newJars the JARs it resolved to
+     */
+    public static MergeResult mergeResolvedJars(
+            List<String> classpathEntries,
+            Set<String> activeEntries,
+            Map<String, List<String>> resolvedJarsByCoord,
+            String coordinate,
+            List<String> newJars) {
+        List<String> oldJars = resolvedJarsByCoord.getOrDefault(coordinate, List.of());
+        Set<String> newJarSet = new LinkedHashSet<>(newJars);
+        Set<String> usedByOtherCoords = new HashSet<>();
+        resolvedJarsByCoord.forEach((coord, jars) -> {
+            if (!coord.equals(coordinate)) {
+                usedByOtherCoords.addAll(jars);
+            }
+        });
+
+        boolean wasActive = false;
+        int replaced = 0;
+        for (String oldJar : oldJars) {
+            wasActive |= activeEntries.contains(oldJar);
+            if (!newJarSet.contains(oldJar)
+                    && !usedByOtherCoords.contains(oldJar)
+                    && classpathEntries.remove(oldJar)) {
+                activeEntries.remove(oldJar);
+                replaced++;
+            }
+        }
+
+        int added = 0;
+        for (String jar : newJars) {
+            if (!classpathEntries.contains(jar)) {
+                classpathEntries.add(jar);
+                added++;
+                if (wasActive) {
+                    activeEntries.add(jar);
+                }
+            }
+        }
+        resolvedJarsByCoord.put(coordinate, List.copyOf(newJars));
+        return new MergeResult(added, replaced);
     }
 
     /** Opens the modal dialog and returns {@code true} if the user clicked Apply & Close. */
@@ -164,13 +248,16 @@ public class ClasspathDialog {
             String coord = coordInput.getText().trim();
             if (!MavenDependencyResolver.isValidCoordinate(coord)) {
                 showError(dialog, "Invalid Coordinate",
-                        "Please enter a valid Maven coordinate in the form groupId:artifactId:version.");
+                        "Please enter a valid Maven coordinate in the form groupId:artifactId:version.\n\n"
+                                + "The version can be exact (1.2.3), a range ([1.0,2.0), [1.5,)),\n"
+                                + "or LATEST / RELEASE. Ranges, LATEST and RELEASE skip alpha, beta,\n"
+                                + "milestone and RC versions.");
                 return;
             }
             if (!mavenCoordinates.contains(coord)) {
                 mavenCoordinates.add(coord);
                 boolean downloaded = mavenResolver.isCoordinateDownloaded(coord);
-                mavenList.add(formatListItem(downloaded, coord));
+                mavenList.add(formatMavenItem(coord));
                 statusLabel.setText("Added " + coord
                         + (downloaded ? " (already downloaded)." : " (not downloaded yet)."));
             } else {
@@ -228,23 +315,41 @@ public class ClasspathDialog {
 
             Thread resolverThread = new Thread(() -> {
                 try {
-                    List<String> jars = mavenResolver.resolveCoordinates(coordsToDownload);
+                    // Explicit download: refresh the metadata of dynamic versions (LATEST, ranges)
+                    List<Resolution> resolutions = mavenResolver.resolve(coordsToDownload, true);
                     display.asyncExec(() -> {
                         if (dialog.isDisposed()) {
                             return;
                         }
                         int addedCount = 0;
-                        for (String jar : jars) {
-                            if (!classpathEntries.contains(jar)) {
-                                classpathEntries.add(jar);
-                                addedCount++;
+                        int replacedCount = 0;
+                        Set<String> allJars = new LinkedHashSet<>();
+                        List<String> dynamicVersions = new ArrayList<>();
+                        for (Resolution resolution : resolutions) {
+                            MergeResult merge = mergeResolvedJars(
+                                    classpathEntries,
+                                    activeClasspathSet,
+                                    resolvedJarsByCoord,
+                                    resolution.getCoordinate(),
+                                    resolution.getJars());
+                            addedCount += merge.added();
+                            replacedCount += merge.replaced();
+                            allJars.addAll(resolution.getJars());
+                            if (MavenDependencyResolver.isDynamicCoordinate(resolution.getCoordinate())) {
+                                dynamicVersions.add(resolution.getCoordinate()
+                                        + " \u2192 " + resolution.getResolvedVersion());
                             }
                         }
                         refreshMavenList(mavenList);
                         refreshClasspathList(cpList);
-                        statusLabel.setText(
-                                "Downloaded " + coordsToDownload.size() + " coordinate(s) -> "
-                                        + jars.size() + " JAR(s) (" + addedCount + " new).");
+                        String status = "Downloaded " + coordsToDownload.size() + " coordinate(s) -> "
+                                + allJars.size() + " JAR(s) (" + addedCount + " new"
+                                + (replacedCount > 0 ? ", " + replacedCount + " old removed" : "")
+                                + ").";
+                        if (!dynamicVersions.isEmpty()) {
+                            status += " " + String.join(", ", dynamicVersions);
+                        }
+                        statusLabel.setText(status);
                         downloadMavenBtn.setEnabled(true);
                         addMavenBtn.setEnabled(true);
                         removeMavenBtn.setEnabled(true);
@@ -392,8 +497,7 @@ public class ClasspathDialog {
         int[] prevSelection = mavenList.getSelectionIndices();
         mavenList.removeAll();
         for (String coord : mavenCoordinates) {
-            boolean downloaded = mavenResolver.isCoordinateDownloaded(coord);
-            mavenList.add(formatListItem(downloaded, coord));
+            mavenList.add(formatMavenItem(coord));
         }
         if (prevSelection != null && prevSelection.length > 0) {
             mavenList.setSelection(prevSelection);
@@ -415,6 +519,18 @@ public class ClasspathDialog {
     /** Returns all Maven coordinates in the first list. */
     public List<String> getMavenCoordinates() {
         return new ArrayList<>(new LinkedHashSet<>(mavenCoordinates));
+    }
+
+    /** Returns the JARs each Maven coordinate (still in the list) resolved to on its last download. */
+    public Map<String, List<String>> getMavenResolvedJars() {
+        Map<String, List<String>> result = new LinkedHashMap<>();
+        for (String coord : mavenCoordinates) {
+            List<String> jars = resolvedJarsByCoord.get(coord);
+            if (jars != null) {
+                result.put(coord, jars);
+            }
+        }
+        return result;
     }
 
     /** Returns all resolved/local classpath entries in the second list (both active and inactive). */

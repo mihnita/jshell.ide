@@ -901,9 +901,11 @@ public class MainWindow {
                 mavenResolver,
                 editorSettings.getMavenCoordinates(),
                 editorSettings.getClasspathEntries(),
-                editorSettings.getActiveClasspathEntries());
+                editorSettings.getActiveClasspathEntries(),
+                editorSettings.getMavenResolvedJars());
         if (dialog.open()) {
             editorSettings.setMavenCoordinates(dialog.getMavenCoordinates());
+            editorSettings.setMavenResolvedJars(dialog.getMavenResolvedJars());
             editorSettings.setClasspathEntries(dialog.getClasspathEntries());
             editorSettings.setActiveClasspathEntries(dialog.getActiveClasspathEntries());
             engine.setClasspathEntries(dialog.getActiveClasspathEntries());
