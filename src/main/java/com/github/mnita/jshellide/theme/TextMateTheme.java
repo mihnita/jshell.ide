@@ -340,6 +340,39 @@ public class TextMateTheme {
                 "constant.numeric");
     }
 
+    /** Input color on dark backgrounds: light cyan. */
+    static final RGB INPUT_ON_DARK = new RGB(0x55, 0xFF, 0xFF);
+    /** Input color on light backgrounds: dark cyan (CSS {@code darkcyan}). */
+    static final RGB INPUT_ON_LIGHT = new RGB(0x00, 0x8B, 0x8B);
+
+    /**
+     * Returns the style for the echo of the standard input in the output panel: bold,
+     * light cyan on a dark background, dark cyan on a light one. Not read from the theme's
+     * scopes: TextMate themes have no scope meant for typed input.
+     */
+    public TokenStyle getOutputInputStyle() {
+        return new TokenStyle(isDark(background) ? INPUT_ON_DARK : INPUT_ON_LIGHT, null, SWT.BOLD);
+    }
+
+    /**
+     * Whether a color is dark: white text has more contrast on it than black text.
+     * Compares the WCAG relative luminance with the point where both contrasts are equal
+     * (about 0.179).
+     */
+    static boolean isDark(RGB color) {
+        double luminance = 0.2126 * linear(color.red)
+                + 0.7152 * linear(color.green)
+                + 0.0722 * linear(color.blue);
+        // Contrast with white: 1.05 / (L + 0.05); with black: (L + 0.05) / 0.05
+        return (1.05 / (luminance + 0.05)) > ((luminance + 0.05) / 0.05);
+    }
+
+    /** sRGB component (0..255) to linear light (0..1). */
+    private static double linear(int component) {
+        double c = component / 255.0;
+        return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    }
+
     /**
      * Parses a hex color string ({@code #RGB}, {@code #RRGGBB}, or {@code #RRGGBBAA})
      * into an SWT {@link RGB}, or {@code null} if invalid.

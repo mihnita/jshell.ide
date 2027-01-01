@@ -92,6 +92,28 @@ public class EditorSettings {
         return configDir.resolve("default.jsh");
     }
 
+    /** The content of the standard input panel, kept between sessions. */
+    public Path getStdinFile() {
+        return configDir.resolve("stdin.txt");
+    }
+
+    /** Loads the standard input panel content, or an empty string if it was never saved. */
+    public String loadStdinText() {
+        Path file = getStdinFile();
+        if (Files.isRegularFile(file)) {
+            try {
+                return Files.readString(file, StandardCharsets.UTF_8);
+            } catch (IOException ignored) {
+                // Start with an empty input
+            }
+        }
+        return "";
+    }
+
+    public void saveStdinText(String text) throws IOException {
+        saveContentToFile(getStdinFile(), text);
+    }
+
     /**
      * Ensures {@code ~/.config/jshell-ide/themes/} exists and copies the bundled
      * {@code .tmTheme} files into it if they are not already present.

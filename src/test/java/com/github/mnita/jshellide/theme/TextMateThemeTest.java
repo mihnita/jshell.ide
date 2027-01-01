@@ -1,6 +1,7 @@
 package com.github.mnita.jshellide.theme;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -14,6 +15,29 @@ import org.eclipse.swt.graphics.RGB;
 import org.junit.Test;
 
 public class TextMateThemeTest {
+
+    @Test
+    public void testOutputInputStyleDependsOnBackgroundBrightness() {
+        TokenStyle onLight = TextMateTheme.loadBundledDefault().getOutputInputStyle();
+        assertEquals(TextMateTheme.INPUT_ON_LIGHT, onLight.getForeground());
+        assertEquals(SWT.BOLD, onLight.getFontStyle());
+
+        TokenStyle onDark = TextMateTheme.loadFromResource("/themes/monokai-dark.tmTheme")
+                .getOutputInputStyle();
+        assertEquals(TextMateTheme.INPUT_ON_DARK, onDark.getForeground());
+        assertEquals(SWT.BOLD, onDark.getFontStyle());
+    }
+
+    @Test
+    public void testIsDark() {
+        assertTrue(TextMateTheme.isDark(new RGB(0, 0, 0)));
+        assertTrue(TextMateTheme.isDark(new RGB(39, 40, 34)));    // Monokai
+        assertTrue(TextMateTheme.isDark(new RGB(0, 43, 54)));     // Solarized dark
+        assertTrue(TextMateTheme.isDark(new RGB(100, 100, 100)));
+        assertFalse(TextMateTheme.isDark(new RGB(255, 255, 255)));
+        assertFalse(TextMateTheme.isDark(new RGB(253, 246, 227))); // Solarized light
+        assertFalse(TextMateTheme.isDark(new RGB(160, 160, 160)));
+    }
 
     @Test
     public void testLoadBundledDefaultAndMonokaiThemes() {

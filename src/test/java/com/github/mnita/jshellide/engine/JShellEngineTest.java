@@ -373,6 +373,114 @@ public class JShellEngineTest {
         assertTrue(result.renderOutput(false).getSpans().isEmpty());
     }
 
+    private static final String READ_TWO_LINES = """
+            var in = new java.util.Scanner(System.in);
+            System.out.print("Name? ");
+            String name = in.nextLine();
+            System.out.print("Age? ");
+            int age = in.nextInt();
+            System.out.println(name + " is " + age);
+            """;
+
+    @Test(timeout = 20_000)
+    public void testStdinIsReadLineByLineAndEchoedWhereItIsRead() {
+        EvaluationResult result = engine.evaluateScratchpad(READ_TWO_LINES, "Mihai\r\n42");
+
+        assertEquals("Name? Mihai\nAge? 42\nMihai is 42\n", result.getFormattedOutput(false));
+
+        RenderedOutput clean = result.renderOutput(false);
+        assertSpansValid(clean);
+        assertEquals(List.of("Mihai\n", "42\n"), textsOfKind(clean, OutputStyleKind.STDIN));
+        assertEquals(
+                List.of("Name? ", "Age? ", "Mihai is 42\n"),
+                textsOfKind(clean, OutputStyleKind.STDOUT));
+
+        // The echo belongs to the snippet that read the line
+        SnippetResult readName = result.getSnippetResults().get(2);
+        assertEquals("Mihai\n", readName.getStdout());
+        assertTrue(readName.getStdoutParts().get(0).input());
+
+        RenderedOutput diag = result.renderOutput(true);
+        assertSpansValid(diag);
+        assertTrue(diag.getText(), diag.getText().contains("  out: Name? \n"));
+        assertTrue(diag.getText(), diag.getText().contains("  out: Mihai\n"));
+        assertEquals(List.of("Mihai\n", "42\n"), textsOfKind(diag, OutputStyleKind.STDIN));
+    }
+
+    @Test(timeout = 20_000)
+    public void testStdinIsReplayedFromTheStartOnEveryEvaluation() {
+        String code = """
+                var r = new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
+                System.out.println("[" + r.readLine() + "]");
+                """;
+        String first = engine.evaluateScratchpad(code, "one\ntwo\n").getFormattedOutput(false);
+        String second = engine.evaluateScratchpad(code, "one\ntwo\n").getFormattedOutput(false);
+        assertEquals("one\n[one]\n", first);
+        assertEquals(first, second);
+    }
+
+    @Test(timeout = 20_000)
+    public void testReadingPastTheInputEndsInsteadOfBlocking() {
+        String code = """
+                var r = new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
+                String a = r.readLine();
+                String b = r.readLine();
+                System.out.println(a + "," + b);
+                new java.util.Scanner(System.in).nextLine();
+                """;
+        EvaluationResult result = engine.evaluateScratchpad(code, "only");
+        String text = result.getFormattedOutput(false);
+        assertTrue(text, text.contains("only\nonly,null\n"));
+        assertTrue(text, text.contains("NoSuchElementException"));
+
+        // No input at all
+        EvaluationResult empty = engine.evaluateScratchpad("System.in.read()", "");
+        assertEquals("-1", empty.getSnippetResults().get(0).getValue());
+    }
+
+    @Test(timeout = 20_000)
+    public void testSystemInIsRestoredAfterEvaluation() {
+        java.io.InputStream before = System.in;
+        engine.evaluateScratchpad("System.in.read()", "x");
+        assertTrue(before == System.in);
+    }
+
+    @Test
+    public void testTerminalInputStreamDeliversOneLinePerRead() throws Exception {
+        StringBuilder echo = new StringBuilder();
+        byte[] data = "ab\ncd\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        TerminalInputStream in = new TerminalInputStream(
+                data, (b, off, len) -> echo.append(new String(b, off, len, java.nio.charset.StandardCharsets.UTF_8)));
+        byte[] buf = new byte[100];
+
+        assertEquals(0, in.available());
+        assertEquals(3, in.read(buf, 0, buf.length));
+        assertEquals("ab\n", echo.toString());
+        assertEquals(0, in.available());
+        assertEquals('c', in.read());
+        assertEquals(2, in.available());
+        assertEquals(2, in.read(buf, 0, buf.length));
+        assertEquals(-1, in.read(buf, 0, buf.length));
+        assertEquals(-1, in.read());
+        assertEquals("ab\ncd\n", echo.toString());
+    }
+
+    @Test
+    public void testStdinBytesNormalizeLineEnds() {
+        assertEquals("a\nb\nc\n", new String(JShellEngine.toStdinBytes("a\r\nb\rc")));
+        assertEquals("a\n", new String(JShellEngine.toStdinBytes("a\n")));
+        assertEquals(0, JShellEngine.toStdinBytes("").length);
+        assertEquals(0, JShellEngine.toStdinBytes(null).length);
+    }
+
+    private static List<String> textsOfKind(RenderedOutput output, OutputStyleKind kind) {
+        return output.getSpans().stream()
+                .filter(s -> s.getKind() == kind)
+                .map(s -> output.getText().substring(s.getStart(), s.getStart() + s.getLength()))
+                .filter(t -> !t.startsWith("  out: "))
+                .toList();
+    }
+
     private static void assertSpansValid(RenderedOutput output) {
         int prevEnd = 0;
         int len = output.getText().length();

@@ -4,6 +4,7 @@ import com.github.mnita.jshellide.maven.MavenDependencyResolver;
 import com.github.mnita.jshellide.maven.MavenDependencyResolver.DepsDirective;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -81,6 +82,7 @@ public class JShellEngine implements AutoCloseable {
         private final Snippet.Status status;
         private final String value;
         private final String stdout;
+        private final List<OutputPart> stdoutParts;
         private final String stderr;
         private final String exceptionMessage;
         private final List<DiagnosticItem> diagnostics;
@@ -95,6 +97,25 @@ public class JShellEngine implements AutoCloseable {
                 String stderr,
                 String exceptionMessage,
                 List<DiagnosticItem> diagnostics) {
+            this(source, startOffset, endOffset, status, value, OutputPart.listOf(stdout),
+                    stderr, exceptionMessage, diagnostics);
+        }
+
+        /**
+         * @param stdoutParts the standard output, with the echo of the consumed standard input
+         */
+        public SnippetResult(
+                String source,
+                int startOffset,
+                int endOffset,
+                Snippet.Status status,
+                String value,
+                List<OutputPart> stdoutParts,
+                String stderr,
+                String exceptionMessage,
+                List<DiagnosticItem> diagnostics) {
+            this.stdoutParts = List.copyOf(stdoutParts);
+            String stdout = OutputPart.join(this.stdoutParts);
             this.source = source;
             this.startOffset = startOffset;
             this.endOffset = endOffset;
@@ -126,8 +147,14 @@ public class JShellEngine implements AutoCloseable {
             return value;
         }
 
+        /** The standard output, including the echo of the standard input the snippet read. */
         public String getStdout() {
             return stdout;
+        }
+
+        /** {@link #getStdout()} split into output and echoed-input parts. */
+        public List<OutputPart> getStdoutParts() {
+            return stdoutParts;
         }
 
         public String getStderr() {
@@ -140,6 +167,30 @@ public class JShellEngine implements AutoCloseable {
 
         public List<DiagnosticItem> getDiagnostics() {
             return diagnostics;
+        }
+    }
+
+    /**
+     * A piece of a snippet's standard output: either text the snippet printed, or the echo of
+     * standard input it read ({@code input == true}), in the order they happened.
+     */
+    public record OutputPart(String text, boolean input) {
+        public OutputPart {
+            text = text != null ? text : "";
+        }
+
+        static List<OutputPart> listOf(String stdout) {
+            return stdout == null || stdout.isEmpty()
+                    ? List.of()
+                    : List.of(new OutputPart(stdout, false));
+        }
+
+        static String join(List<OutputPart> parts) {
+            StringBuilder sb = new StringBuilder();
+            for (OutputPart part : parts) {
+                sb.append(part.text());
+            }
+            return sb.toString();
         }
     }
 
@@ -184,6 +235,7 @@ public class JShellEngine implements AutoCloseable {
         private final String sourceLabel;
         private final String sourceSummary;
         private final String stdout;
+        private final List<OutputPart> stdoutParts;
         private final String stderr;
         private final String value;
         private final List<ProblemItem> problems;
@@ -195,9 +247,20 @@ public class JShellEngine implements AutoCloseable {
                 String stderr,
                 String value,
                 List<ProblemItem> problems) {
+            this(sourceLabel, sourceSummary, OutputPart.listOf(stdout), stderr, value, problems);
+        }
+
+        public OutputEntry(
+                String sourceLabel,
+                String sourceSummary,
+                List<OutputPart> stdoutParts,
+                String stderr,
+                String value,
+                List<ProblemItem> problems) {
             this.sourceLabel = sourceLabel != null ? sourceLabel : "";
             this.sourceSummary = sourceSummary != null ? sourceSummary : "";
-            this.stdout = stdout != null ? stdout : "";
+            this.stdoutParts = stdoutParts != null ? List.copyOf(stdoutParts) : List.of();
+            this.stdout = OutputPart.join(this.stdoutParts);
             this.stderr = stderr != null ? stderr : "";
             this.value = value;
             this.problems = problems != null
@@ -221,6 +284,10 @@ public class JShellEngine implements AutoCloseable {
             return stdout;
         }
 
+        public List<OutputPart> getStdoutParts() {
+            return stdoutParts;
+        }
+
         public String getStderr() {
             return stderr;
         }
@@ -242,6 +309,8 @@ public class JShellEngine implements AutoCloseable {
     public enum OutputStyleKind {
         HEADER,
         STDOUT,
+        /** Echo of the standard input read by the snippet. */
+        STDIN,
         STDERR,
         VALUE,
         PROBLEM
@@ -626,13 +695,25 @@ public class JShellEngine implements AutoCloseable {
      * Updates the internal warm JShell instance so subsequent code completions have access
      * to all declarations, imports, and classpaths from this run.
      */
-    public synchronized EvaluationResult evaluateScratchpad(String fullText) {
+    public EvaluationResult evaluateScratchpad(String fullText) {
+        return evaluateScratchpad(fullText, "");
+    }
+
+    /**
+     * Same as {@link #evaluateScratchpad(String)}, with {@code stdinText} as the standard input.
+     *
+     * <p>The snippets read it like typed input: one line per read, and end of input (instead of
+     * blocking) once it is used up. Every evaluation reads it again from the start. The lines
+     * read are echoed in the standard output of the snippet that read them
+     * (see {@link SnippetResult#getStdoutParts()}).
+     */
+    public synchronized EvaluationResult evaluateScratchpad(String fullText, String stdinText) {
         long startNanos = System.nanoTime();
         String sourceText = fullText != null ? fullText : "";
 
         updateDepsFromSource(sourceText);
 
-        ByteArrayOutputStream outBytes = new ByteArrayOutputStream();
+        StdoutCapture outBytes = new StdoutCapture();
         ByteArrayOutputStream errBytes = new ByteArrayOutputStream();
         JShell shell = createLocalJShell(outBytes, errBytes);
         for (String cp : effectiveClasspathEntries) {
@@ -672,12 +753,16 @@ public class JShellEngine implements AutoCloseable {
 
         PrintStream originalOut = System.out;
         PrintStream originalErr = System.err;
+        InputStream originalIn = System.in;
         PrintStream captureOut = new PrintStream(outBytes, true, StandardCharsets.UTF_8);
         PrintStream captureErr = new PrintStream(errBytes, true, StandardCharsets.UTF_8);
+        // One stream for the whole evaluation: a snippet continues where the previous one stopped
+        InputStream stdin = new TerminalInputStream(toStdinBytes(stdinText), outBytes);
 
         try {
             System.setOut(captureOut);
             System.setErr(captureErr);
+            System.setIn(stdin);
 
             LineIndex lineIndex = new LineIndex(sourceText);
             // JShell snippet id -> editor line where the snippet starts, to map stack traces
@@ -749,7 +834,7 @@ public class JShellEngine implements AutoCloseable {
 
                 captureOut.flush();
                 captureErr.flush();
-                String stdout = outBytes.toString(StandardCharsets.UTF_8);
+                List<OutputPart> stdoutParts = outBytes.parts();
                 String stderr = errBytes.toString(StandardCharsets.UTF_8);
 
                 allDiagnostics.addAll(sliceDiags);
@@ -759,7 +844,7 @@ public class JShellEngine implements AutoCloseable {
                         slice.getEndOffset(),
                         status,
                         value,
-                        stdout,
+                        stdoutParts,
                         stderr,
                         exceptionText,
                         sliceDiags);
@@ -770,6 +855,7 @@ public class JShellEngine implements AutoCloseable {
         } finally {
             System.setOut(originalOut);
             System.setErr(originalErr);
+            System.setIn(originalIn);
             captureOut.close();
             captureErr.close();
         }
@@ -1029,7 +1115,7 @@ public class JShellEngine implements AutoCloseable {
         return new OutputEntry(
                 Integer.toString(line),
                 firstLine,
-                result.getStdout(),
+                result.getStdoutParts(),
                 result.getStderr(),
                 result.getValue(),
                 problems);
@@ -1046,11 +1132,7 @@ public class JShellEngine implements AutoCloseable {
                 sb.append('\n');
 
                 if (!entry.getStdout().isEmpty()) {
-                    appendSpan(
-                            sb,
-                            spans,
-                            indentLines("  out: ", entry.getStdout()),
-                            OutputStyleKind.STDOUT);
+                    appendIndentedParts(sb, spans, "  out: ", entry.getStdoutParts());
                 }
                 if (!entry.getStderr().isEmpty()) {
                     appendSpan(
@@ -1073,12 +1155,8 @@ public class JShellEngine implements AutoCloseable {
                 }
                 sb.append('\n');
             } else {
-                if (!entry.getStdout().isEmpty()) {
-                    appendSpan(
-                            sb,
-                            spans,
-                            entry.getStdout().replace("\r\n", "\n"),
-                            OutputStyleKind.STDOUT);
+                for (OutputPart part : entry.getStdoutParts()) {
+                    appendSpan(sb, spans, part.text().replace("\r\n", "\n"), stdoutKind(part));
                 }
                 if (!entry.getStderr().isEmpty()) {
                     appendSpan(
@@ -1124,6 +1202,36 @@ public class JShellEngine implements AutoCloseable {
         spans.add(new OutputSpan(start, text.length(), kind));
     }
 
+    private static OutputStyleKind stdoutKind(OutputPart part) {
+        return part.input() ? OutputStyleKind.STDIN : OutputStyleKind.STDOUT;
+    }
+
+    /**
+     * Same layout as {@link #indentLines}, for output mixed with echoed input: a line can start
+     * with a prompt the program printed and end with the input it read.
+     */
+    private static void appendIndentedParts(
+            StringBuilder sb, List<OutputSpan> spans, String prefix, List<OutputPart> parts) {
+        boolean atLineStart = true;
+        for (OutputPart part : parts) {
+            String text = part.text().replace("\r\n", "\n");
+            int pos = 0;
+            while (pos < text.length()) {
+                int nl = text.indexOf('\n', pos);
+                int end = nl >= 0 ? nl + 1 : text.length();
+                if (atLineStart) {
+                    appendSpan(sb, spans, prefix, OutputStyleKind.STDOUT);
+                }
+                appendSpan(sb, spans, text.substring(pos, end), stdoutKind(part));
+                atLineStart = nl >= 0;
+                pos = end;
+            }
+        }
+        if (!atLineStart) {
+            sb.append('\n');
+        }
+    }
+
     private static String indentLines(String prefix, String text) {
         StringBuilder sb = new StringBuilder();
         String normalized = text.replace("\r\n", "\n");
@@ -1157,6 +1265,21 @@ public class JShellEngine implements AutoCloseable {
                 .err(errStream)
                 .executionEngine("local")
                 .build();
+    }
+
+    /**
+     * The standard input bytes: line ends normalized to '\n', and a final '\n' added when
+     * missing, as if Enter had been pressed after the last line.
+     */
+    static byte[] toStdinBytes(String stdinText) {
+        if (stdinText == null || stdinText.isEmpty()) {
+            return new byte[0];
+        }
+        String normalized = stdinText.replace("\r\n", "\n").replace('\r', '\n');
+        if (!normalized.endsWith("\n")) {
+            normalized += "\n";
+        }
+        return normalized.getBytes(StandardCharsets.UTF_8);
     }
 
     private static int countLeadingWhitespace(String s) {

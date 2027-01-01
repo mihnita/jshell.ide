@@ -57,6 +57,7 @@ import org.eclipse.swt.widgets.Shell;
 public class MainWindow {
 
     private static final int LIVE_EVAL_DEBOUNCE_MS = 350;
+    private static final int STDIN_SAVE_DEBOUNCE_MS = 1000;
 
     private final Display display;
     private final Shell shell;
@@ -74,6 +75,9 @@ public class MainWindow {
     private StyledText editorText;
     private LineNumberRuler lineNumberRuler;
     private StyledText outputText;
+    private StyledText inputText;
+    private int stdinSaveGeneration = 0;
+    private boolean stdinDirty = false;
     private Label statusLabel;
     private Button liveEvalCheckBtn;
     private MenuItem liveEvalMenuItem;
@@ -97,6 +101,7 @@ public class MainWindow {
     private Color colorError;
     private Color colorOutputValue;
     private Color colorOutputHeader;
+    private Color colorOutputInput;
 
     private boolean liveEvaluationEnabled = true;
     private boolean showDiag = true;
@@ -185,6 +190,7 @@ public class MainWindow {
         colorError = new Color(display, theme.getErrorColor());
         colorOutputValue = new Color(display, theme.getOutputValueStyle().getForeground());
         colorOutputHeader = new Color(display, theme.getOutputHeaderStyle().getForeground());
+        colorOutputInput = new Color(display, theme.getOutputInputStyle().getForeground());
 
         if (editorText != null && !editorText.isDisposed()) {
             editorText.setBackground(colorBackground);
@@ -198,6 +204,11 @@ public class MainWindow {
             outputText.setBackground(colorBackground);
             outputText.setForeground(colorForeground);
             outputText.setSelectionBackground(colorSelection);
+        }
+        if (inputText != null && !inputText.isDisposed()) {
+            inputText.setBackground(colorBackground);
+            inputText.setForeground(colorForeground);
+            inputText.setSelectionBackground(colorSelection);
         }
         if (completionList != null && !completionList.isDisposed()) {
             completionList.setBackground(colorBackground);
@@ -263,8 +274,9 @@ public class MainWindow {
             shell.setText("JShell IDE - " + currentFilePath.getFileName());
         }
 
-        // Right Panel: Live Output
-        Composite outputPane = new Composite(sashForm, SWT.NONE);
+        // Right Panel: Live Output above the standard input
+        SashForm outputSash = new SashForm(sashForm, SWT.VERTICAL);
+        Composite outputPane = new Composite(outputSash, SWT.NONE);
         GridLayout outputLayout = new GridLayout(1, false);
         outputLayout.marginWidth = 2;
         outputLayout.marginHeight = 2;
@@ -282,6 +294,25 @@ public class MainWindow {
         outputText.setSelectionBackground(colorSelection);
         outputText.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
 
+        Composite inputPane = new Composite(outputSash, SWT.NONE);
+        GridLayout inputLayout = new GridLayout(1, false);
+        inputLayout.marginWidth = 2;
+        inputLayout.marginHeight = 2;
+        inputPane.setLayout(inputLayout);
+
+        Label inputHeader = new Label(inputPane, SWT.NONE);
+        inputHeader.setText("Standard Input (System.in, replayed on every evaluation)");
+        inputHeader.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
+
+        inputText = new StyledText(inputPane, SWT.BORDER | SWT.MULTI | SWT.V_SCROLL | SWT.H_SCROLL);
+        inputText.setFont(monoFont);
+        inputText.setBackground(colorBackground);
+        inputText.setForeground(colorForeground);
+        inputText.setSelectionBackground(colorSelection);
+        inputText.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+        inputText.setText(editorSettings.loadStdinText());
+
+        outputSash.setWeights(new int[] {75, 25});
         sashForm.setWeights(new int[] {55, 45});
 
         // Bottom Status Bar
@@ -290,7 +321,42 @@ public class MainWindow {
         statusLabel.setText("Ready.");
 
         wireEditorListeners();
+        wireInputListeners();
         refreshSyntaxAndSquiggles();
+    }
+
+    private void wireInputListeners() {
+        inputText.addModifyListener(e -> {
+            stdinDirty = true;
+            int gen = ++stdinSaveGeneration;
+            display.timerExec(STDIN_SAVE_DEBOUNCE_MS, () -> {
+                if (gen == stdinSaveGeneration) {
+                    saveStdinQuietly();
+                }
+            });
+            if (liveEvaluationEnabled) {
+                scheduleEvaluation(LIVE_EVAL_DEBOUNCE_MS);
+            }
+        });
+        // Save a pending change while the widget still exists
+        shell.addListener(SWT.Close, e -> saveStdinQuietly());
+    }
+
+    private void saveStdinQuietly() {
+        if (!stdinDirty || inputText == null || inputText.isDisposed()) {
+            return;
+        }
+        try {
+            editorSettings.saveStdinText(inputText.getText());
+            stdinDirty = false;
+        } catch (IOException ignored) {
+            // Non-fatal if saving fails
+        }
+    }
+
+    /** The editor-only actions (undo, completion) do nothing while typing in the input panel. */
+    private boolean isInputFocused() {
+        return inputText != null && !inputText.isDisposed() && inputText.isFocusControl();
     }
 
     private void buildMenuBar() {
@@ -321,7 +387,11 @@ public class MainWindow {
         addBoundMenuItem(editMenu, ActionId.EDIT_UNDO, this::doUndo);
         addBoundMenuItem(editMenu, ActionId.EDIT_REDO, this::doRedo);
         new MenuItem(editMenu, SWT.SEPARATOR);
-        addBoundMenuItem(editMenu, ActionId.AUTO_COMPLETE, this::showAutoCompletePopup);
+        addBoundMenuItem(editMenu, ActionId.AUTO_COMPLETE, () -> {
+            if (!isInputFocused()) {
+                showAutoCompletePopup();
+            }
+        });
         addBoundMenuItem(editMenu, ActionId.CLEAR_OUTPUT, () -> outputText.setText(""));
 
         // Run menu
@@ -611,11 +681,15 @@ public class MainWindow {
     }
 
     private void doUndo() {
-        undoRedoManager.undo(asEditorTarget());
+        if (!isInputFocused()) {
+            undoRedoManager.undo(asEditorTarget());
+        }
     }
 
     private void doRedo() {
-        undoRedoManager.redo(asEditorTarget());
+        if (!isInputFocused()) {
+            undoRedoManager.redo(asEditorTarget());
+        }
     }
 
     private TextEditorTarget asEditorTarget() {
@@ -683,13 +757,14 @@ public class MainWindow {
                 return;
             }
             String codeSnapshot = editorText.getText();
+            String stdinSnapshot = inputText.getText();
             statusLabel.setText("Evaluating in JShell...");
 
             evalExecutor.submit(() -> {
                 if (evaluationGeneration.get() != gen) {
                     return;
                 }
-                EvaluationResult result = engine.evaluateScratchpad(codeSnapshot);
+                EvaluationResult result = engine.evaluateScratchpad(codeSnapshot, stdinSnapshot);
                 if (evaluationGeneration.get() != gen) {
                     return;
                 }
@@ -789,6 +864,7 @@ public class MainWindow {
         if (!placeholder) {
             int headerFontStyle = activeTheme.getOutputHeaderStyle().getFontStyle();
             int valueFontStyle = activeTheme.getOutputValueStyle().getFontStyle();
+            int inputFontStyle = activeTheme.getOutputInputStyle().getFontStyle();
 
             for (OutputSpan span : rendered.getSpans()) {
                 if (span.getLength() <= 0) {
@@ -813,6 +889,12 @@ public class MainWindow {
                             colorError,
                             null,
                             SWT.NORMAL));
+                    case STDIN -> ranges.add(new StyleRange(
+                            span.getStart(),
+                            span.getLength(),
+                            colorOutputInput,
+                            null,
+                            inputFontStyle));
                     case STDOUT -> {
                         // Uses default outputText foreground color
                     }
@@ -953,6 +1035,9 @@ public class MainWindow {
             }
             if (outputText != null && !outputText.isDisposed()) {
                 outputText.setFont(monoFont);
+            }
+            if (inputText != null && !inputText.isDisposed()) {
+                inputText.setFont(monoFont);
             }
             if (completionList != null && !completionList.isDisposed()) {
                 completionList.setFont(monoFont);
@@ -1116,6 +1201,7 @@ public class MainWindow {
         disposeColor(colorError);
         disposeColor(colorOutputValue);
         disposeColor(colorOutputHeader);
+        disposeColor(colorOutputInput);
     }
 
     private static void disposeColor(Color c) {

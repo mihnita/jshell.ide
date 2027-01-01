@@ -96,6 +96,20 @@ public class EditorSettingsTest {
     }
 
     @Test
+    public void testStdinTextRoundTrip() throws Exception {
+        Path tempDir = Files.createTempDirectory("jshell-ide-stdin-test");
+        try {
+            EditorSettings settings = new EditorSettings(tempDir);
+            assertEquals("", settings.loadStdinText());
+            settings.saveStdinText("Mihai\n42\n");
+            assertEquals("Mihai\n42\n", settings.loadStdinText());
+            assertEquals("Mihai\n42\n", new EditorSettings(tempDir).loadStdinText());
+        } finally {
+            deleteRecursively(tempDir);
+        }
+    }
+
+    @Test
     public void testLoadInitialContentFromCliFileAndSave() throws Exception {
         Path tempDir = Files.createTempDirectory("jshell-ide-cli-test");
         try {
