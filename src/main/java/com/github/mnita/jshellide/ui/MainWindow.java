@@ -72,6 +72,7 @@ public class MainWindow {
     private final Map<ActionId, MenuItem> actionMenuItems = new EnumMap<>(ActionId.class);
 
     private StyledText editorText;
+    private LineNumberRuler lineNumberRuler;
     private StyledText outputText;
     private Label statusLabel;
     private Button liveEvalCheckBtn;
@@ -190,6 +191,9 @@ public class MainWindow {
             editorText.setForeground(colorForeground);
             editorText.setSelectionBackground(colorSelection);
         }
+        if (lineNumberRuler != null) {
+            lineNumberRuler.setColors(theme.getBackground(), theme.getForeground());
+        }
         if (outputText != null && !outputText.isDisposed()) {
             outputText.setBackground(colorBackground);
             outputText.setForeground(colorForeground);
@@ -227,14 +231,25 @@ public class MainWindow {
         editorHeader.setText("JShell Editor (Auto-Complete & Error Squiggles)");
         editorHeader.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
 
-        editorText = new StyledText(
-                editorPane, SWT.BORDER | SWT.MULTI | SWT.V_SCROLL | SWT.H_SCROLL);
+        // The border goes around both the line numbers and the text
+        Composite editorBox = new Composite(editorPane, SWT.BORDER);
+        GridLayout editorBoxLayout = new GridLayout(2, false);
+        editorBoxLayout.marginWidth = 0;
+        editorBoxLayout.marginHeight = 0;
+        editorBoxLayout.horizontalSpacing = 0;
+        editorBox.setLayout(editorBoxLayout);
+        editorBox.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+
+        editorText = new StyledText(editorBox, SWT.MULTI | SWT.V_SCROLL | SWT.H_SCROLL);
         editorText.setFont(monoFont);
         editorText.setBackground(colorBackground);
         editorText.setForeground(colorForeground);
         editorText.setSelectionBackground(colorSelection);
         editorText.setTabs(4);
+        editorText.setLeftMargin(4);
         editorText.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+
+        lineNumberRuler = new LineNumberRuler(editorBox, editorText);
 
         String initialText;
         try {
@@ -934,6 +949,7 @@ public class MainWindow {
             monoFont = newFont;
             if (editorText != null && !editorText.isDisposed()) {
                 editorText.setFont(monoFont);
+                lineNumberRuler.fontChanged();
             }
             if (outputText != null && !outputText.isDisposed()) {
                 outputText.setFont(monoFont);

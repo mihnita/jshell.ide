@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -359,6 +360,29 @@ public class JShellEngine implements AutoCloseable {
     }
 
     /** Slice of the document corresponding to one JShell snippet. */
+    /** Maps text offsets to 1-based line numbers, with the same line delimiters as StyledText. */
+    private static final class LineIndex {
+        private final int[] lineStarts;
+
+        LineIndex(String text) {
+            List<Integer> starts = new ArrayList<>();
+            starts.add(0);
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (c == '\n' || (c == '\r' && (i + 1 >= text.length() || text.charAt(i + 1) != '\n'))) {
+                    starts.add(i + 1);
+                }
+            }
+            lineStarts = starts.stream().mapToInt(Integer::intValue).toArray();
+        }
+
+        /** Returns the 1-based line number containing {@code offset}. */
+        int lineOf(int offset) {
+            int idx = java.util.Arrays.binarySearch(lineStarts, offset);
+            return (idx >= 0 ? idx : -idx - 2) + 1;
+        }
+    }
+
     public static final class SnippetSlice {
         private final String source;
         private final int startOffset;
@@ -583,6 +607,12 @@ public class JShellEngine implements AutoCloseable {
                 String evalSource = info.source();
                 if (evalSource == null || evalSource.isBlank()) {
                     evalSource = fullText.substring(sliceStart, sliceEnd);
+                } else {
+                    // analyzeCompletion includes the blank lines before the snippet. Drop them, so the
+                    // evaluated source starts at sliceStart: diagnostic positions are relative to it,
+                    // and JShell reports wrong stack trace line numbers when the source starts with
+                    // blank lines (always line 1).
+                    evalSource = evalSource.substring(countLeadingWhitespace(evalSource));
                 }
                 slices.add(new SnippetSlice(evalSource, sliceStart, sliceEnd, info.completeness()));
             }
@@ -649,9 +679,11 @@ public class JShellEngine implements AutoCloseable {
             System.setOut(captureOut);
             System.setErr(captureErr);
 
-            int snippetIndex = 0;
+            LineIndex lineIndex = new LineIndex(sourceText);
+            // JShell snippet id -> editor line where the snippet starts, to map stack traces
+            Map<String, Integer> snippetStartLines = new HashMap<>();
             for (SnippetSlice slice : slices) {
-                snippetIndex++;
+                int sliceStartLine = lineIndex.lineOf(slice.getStartOffset());
                 outBytes.reset();
                 errBytes.reset();
 
@@ -666,6 +698,9 @@ public class JShellEngine implements AutoCloseable {
                     List<SnippetEvent> events = shell.eval(slice.getSource());
                     for (SnippetEvent event : events) {
                         status = event.status();
+                        if (event.snippet() != null) {
+                            snippetStartLines.put(event.snippet().id(), sliceStartLine);
+                        }
                         collectDiagnostics(shell, event.snippet(), sourceText, slice, sliceDiags);
                     }
                     if (sliceDiags.isEmpty()) {
@@ -681,6 +716,9 @@ public class JShellEngine implements AutoCloseable {
                     for (SnippetEvent event : events) {
                         if (event.causeSnippet() != null) {
                             continue;
+                        }
+                        if (event.snippet() != null) {
+                            snippetStartLines.put(event.snippet().id(), sliceStartLine);
                         }
                         status = event.status();
                         value = event.value();
@@ -704,7 +742,7 @@ public class JShellEngine implements AutoCloseable {
 
                         JShellException ex = event.exception();
                         if (ex != null) {
-                            exceptionText = formatJShellException(ex);
+                            exceptionText = formatJShellException(ex, snippetStartLines);
                         }
                     }
                 }
@@ -726,7 +764,8 @@ public class JShellEngine implements AutoCloseable {
                         exceptionText,
                         sliceDiags);
                 snippetResults.add(snippetResult);
-                outputEntries.add(buildSnippetOutputEntry(snippetIndex, snippetResult));
+                int headerLine = lineIndex.lineOf(findHeaderLineOffset(sourceText, slice));
+                outputEntries.add(buildSnippetOutputEntry(headerLine, snippetResult));
             }
         } finally {
             System.setOut(originalOut);
@@ -900,7 +939,49 @@ public class JShellEngine implements AutoCloseable {
         }
     }
 
-    private static String formatJShellException(JShellException ex) {
+    /**
+     * Returns the offset of the line shown in a snippet's output header:
+     * the first line that is not blank and not a {@code //} comment
+     * (same rule as {@link #buildSnippetOutputEntry}).
+     */
+    private static int findHeaderLineOffset(String sourceText, SnippetSlice slice) {
+        int end = slice.getEndOffset();
+        int pos = slice.getStartOffset();
+        while (pos < end) {
+            int eol = sourceText.indexOf('\n', pos);
+            if (eol < 0 || eol > end) {
+                eol = end;
+            }
+            String line = sourceText.substring(pos, eol).strip();
+            if (!line.isEmpty() && !line.startsWith("//")) {
+                return pos;
+            }
+            pos = eol + 1;
+        }
+        return slice.getStartOffset();
+    }
+
+    /**
+     * Formats a stack frame. Frames in snippets ({@code #<snippet id>:<line in snippet>})
+     * are shown with the editor line number instead.
+     */
+    private static String formatStackFrame(StackTraceElement frame, Map<String, Integer> snippetStartLines) {
+        String file = frame.getFileName();
+        if (file != null && file.startsWith("#") && frame.getLineNumber() > 0) {
+            Integer startLine = snippetStartLines.get(file.substring(1));
+            if (startLine != null) {
+                int line = startLine + frame.getLineNumber() - 1;
+                String className = frame.getClassName();
+                String where = className == null || className.isEmpty()
+                        ? frame.getMethodName()
+                        : className + "." + frame.getMethodName();
+                return where == null || where.isEmpty() ? "line " + line : where + " (line " + line + ")";
+            }
+        }
+        return frame.toString();
+    }
+
+    private static String formatJShellException(JShellException ex, Map<String, Integer> snippetStartLines) {
         if (ex instanceof EvalException evalEx) {
             StringBuilder sb = new StringBuilder();
             sb.append(evalEx.getExceptionClassName());
@@ -911,7 +992,7 @@ public class JShellEngine implements AutoCloseable {
             if (trace != null && trace.length > 0) {
                 int limit = Math.min(trace.length, 5);
                 for (int i = 0; i < limit; i++) {
-                    sb.append("\n  at ").append(trace[i]);
+                    sb.append("\n  at ").append(formatStackFrame(trace[i], snippetStartLines));
                 }
             }
             return sb.toString();
@@ -921,7 +1002,10 @@ public class JShellEngine implements AutoCloseable {
         return ex.getClass().getSimpleName() + ": " + ex.getMessage();
     }
 
-    private static OutputEntry buildSnippetOutputEntry(int index, SnippetResult result) {
+    /**
+     * @param line the editor line number (1-based) shown in the header
+     */
+    private static OutputEntry buildSnippetOutputEntry(int line, SnippetResult result) {
         String compactSource = result.getSource().strip();
         List<String> nonCommentLines = compactSource.lines()
                 .map(String::strip)
@@ -943,7 +1027,7 @@ public class JShellEngine implements AutoCloseable {
         }
 
         return new OutputEntry(
-                Integer.toString(index),
+                Integer.toString(line),
                 firstLine,
                 result.getStdout(),
                 result.getStderr(),

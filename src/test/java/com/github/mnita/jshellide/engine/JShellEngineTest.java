@@ -305,13 +305,13 @@ public class JShellEngineTest {
         assertTrue(entries.get(0).hasProblems());
         assertEquals(ProblemKind.ERROR, entries.get(0).getProblems().get(0).getKind());
 
-        // [2] compiler error
-        assertEquals("[2] int broken = \"notAnInt\";", entries.get(2).getHeaderText());
+        // Headers show the editor line number: compiler error on line 3
+        assertEquals("[3] int broken = \"notAnInt\";", entries.get(2).getHeaderText());
         assertTrue(entries.get(2).hasProblems());
         assertEquals(ProblemKind.ERROR, entries.get(2).getProblems().get(0).getKind());
 
-        // [3] runtime exception
-        assertEquals("[3] int boom = 1 / 0;", entries.get(3).getHeaderText());
+        // runtime exception on line 4
+        assertEquals("[4] int boom = 1 / 0;", entries.get(3).getHeaderText());
         assertTrue(entries.get(3).hasProblems());
         assertEquals(ProblemKind.EXCEPTION, entries.get(3).getProblems().get(0).getKind());
 
@@ -320,17 +320,49 @@ public class JShellEngineTest {
         assertSpansValid(cleanOut);
 
         // Stdout has no source header and no "out:" prefix
-        assertFalse(text.contains("[1] System.out.println"));
+        assertFalse(text.contains("[2] System.out.println"));
         assertFalse(text.contains("out:"));
         assertTrue(text.contains("Before problem\n"));
 
         // Problems DO include source headers and [ERROR] / [EXCEPTION] markers
         assertTrue(text.contains("[//DEPS] bad-coord\n  [ERROR] "));
-        assertTrue(text.contains("[2] int broken = \"notAnInt\";\n  [ERROR] "));
-        assertTrue(text.contains("[3] int boom = 1 / 0;\n  [EXCEPTION] java.lang.ArithmeticException"));
+        assertTrue(text.contains("[3] int broken = \"notAnInt\";\n  [ERROR] "));
+        assertTrue(text.contains("[4] int boom = 1 / 0;\n  [EXCEPTION] java.lang.ArithmeticException"));
 
         assertTrue(cleanOut.getSpans().stream().anyMatch(s -> s.getKind() == OutputStyleKind.HEADER));
         assertTrue(cleanOut.getSpans().stream().anyMatch(s -> s.getKind() == OutputStyleKind.PROBLEM));
+    }
+
+    @Test
+    public void testHeadersAndStackTracesUseEditorLineNumbers() {
+        String code = """
+                // a comment
+
+                int ok = 1;
+
+                void boom(int x) {
+                    int y = x + 1;
+                    throw new IllegalStateException("bad " + y);
+                }
+
+                // call it
+                boom(ok);
+                int broken = "notAnInt";
+                """;
+        EvaluationResult result = engine.evaluateScratchpad(code);
+        List<OutputEntry> entries = result.getOutputEntries();
+        assertEquals(4, entries.size());
+        assertEquals("[3] int ok = 1;", entries.get(0).getHeaderText());
+        assertEquals("[5] void boom(int x) { ...", entries.get(1).getHeaderText());
+        assertEquals("[11] boom(ok);", entries.get(2).getHeaderText());
+        assertEquals("[12] int broken = \"notAnInt\";", entries.get(3).getHeaderText());
+
+        String exception = entries.get(2).getProblems().get(0).getMessage();
+        assertTrue(exception, exception.startsWith("java.lang.IllegalStateException: bad 2"));
+        // The throw is on editor line 7, the call on line 11
+        assertTrue(exception, exception.contains("\n  at boom (line 7)"));
+        assertTrue(exception, exception.contains("\n  at line 11"));
+        assertFalse(exception, exception.contains("#"));
     }
 
     @Test
